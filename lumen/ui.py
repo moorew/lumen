@@ -18,6 +18,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 from . import __version__, effects, settings as st, v4l2  # noqa: E402
 from .pipeline import Pipeline  # noqa: E402
 from .settings import Settings  # noqa: E402
+from .studiolight.controller import KELVIN_MAX, KELVIN_MIN, Desired, LightController  # noqa: E402
 
 APP_ID = "io.github.moorew.Lumen"
 WEBSITE = "https://github.com/moorew/lumen"
@@ -33,6 +34,9 @@ CSS = """
 .look-tile { padding: 4px; border-radius: 10px; }
 .slider-row { padding: 8px 12px 4px 12px; }
 .value-label { font-feature-settings: "tnum"; min-width: 3.5em; }
+.cct-row scale trough { background-image: linear-gradient(to right, #ff9a3c, #ffd2a1, #fff6ec, #d6e6ff, #a9c8ff);
+                        min-height: 8px; }
+.cct-row scale highlight { background: none; }
 """
 
 OUTPUT_SIZES = [("1280x720", "1280×720 (HD)"), ("1920x1080", "1920×1080 (Full HD)"),
@@ -42,6 +46,7 @@ FPS_OPTIONS = [(30, "30 fps"), (24, "24 fps"), (25, "25 fps"), (15, "15 fps")]
 BG_MODES = [("none", "Off"), ("portrait", "Portrait blur"), ("privacy", "Privacy blur"),
             ("image", "Image"), ("color", "Solid colour")]
 SEPARATION = [("ai", "AI person detection"), ("chroma", "Green / blue screen")]
+LIGHT_PRESETS = [("Warm", 30, 3000), ("Neutral", 60, 4300), ("Daylight", 100, 5600), ("Cool", 80, 6500)]
 FRAMING = [("manual", "Manual"), ("follow", "Follow face"), ("auto_zoom", "Auto zoom")]
 POSITIONS = [("bottom-left", "Bottom left"), ("bottom-right", "Bottom right"),
              ("top-left", "Top left"), ("top-right", "Top right")]
@@ -75,8 +80,13 @@ class Window(Adw.ApplicationWindow):
         css.load_from_string(CSS)
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.light = LightController(
+            on_status=lambda state, detail: GLib.idle_add(self._on_light_status, state, detail),
+            on_reading=lambda r: GLib.idle_add(self._on_light_reading, r))
         self._build()
         self._install_actions()
+        if self.s.light_enabled:
+            self.light.start(self._light_desired())
 
         self.pipeline = Pipeline(self.s, on_frame=self._on_frame)
         self.pipeline.start()
@@ -107,6 +117,12 @@ class Window(Adw.ApplicationWindow):
         mirror_btn.connect("toggled", lambda b: self.set("mirror", b.get_active()))
         self.refreshers.append(lambda: mirror_btn.set_active(self.s.mirror))
         header.pack_start(mirror_btn)
+        self.light_btn_header = Gtk.ToggleButton(icon_name="display-brightness-symbolic",
+                                                 tooltip_text="Studio light on/off", active=self.s.light_on)
+        self.light_btn_header.connect("toggled", lambda b: self.set("light_on", b.get_active()))
+        self.refreshers.append(lambda: self.light_btn_header.set_active(self.s.light_on))
+        self._show_when(self.light_btn_header, lambda s: s.light_enabled)
+        header.pack_start(self.light_btn_header)
 
         self.menu = Gio.Menu()
         self.presets_menu = Gio.Menu()
@@ -147,6 +163,7 @@ class Window(Adw.ApplicationWindow):
         self._page_framing()
         self._page_look()
         self._page_overlays()
+        self._page_light()
         self._page_camera()
         self._rebuild_preset_menus()
         self._update_visibility()
@@ -182,6 +199,8 @@ class Window(Adw.ApplicationWindow):
         setattr(self.s, attr, value)
         self._update_visibility()
         self._queue_save()
+        if attr.startswith("light_"):
+            self._light_changed(attr)
 
     def _show_when(self, widget, pred):
         self.visibility.append((widget, pred))
@@ -439,6 +458,36 @@ class Window(Adw.ApplicationWindow):
                 self.slider(g, "Opacity", "logo_opacity", 5, 100, unit="%"))
         for r in rows:
             self._show_when(r, lambda s: s.logo_enabled)
+
+    def _page_light(self):
+        page = self._page("light", "Light", "display-brightness-symbolic")
+        g = self._group(page, "Studio light",
+                        "Control a SmallRig light from the SmallGoGo app (tested with the RC 120B) over Bluetooth")
+        self.switch(g, "Control a studio light", "light_enabled")
+        self.light_status_row = Adw.ActionRow(title="Status", subtitle="Off")
+        self.light_action = Gtk.Button(label="Pair…", valign=Gtk.Align.CENTER, visible=False)
+        self.light_action.connect("clicked", self._on_light_action)
+        self.light_status_row.add_suffix(self.light_action)
+        g.add(self.light_status_row)
+        self._show_when(self.light_status_row, lambda s: s.light_enabled)
+
+        g = self._group(page, "Light")
+        self._show_when(g, lambda s: s.light_enabled)
+        self.switch(g, "On", "light_on")
+        self.slider(g, "Brightness", "light_brightness", 0, 100, 1, 0, " %")
+        cct = self.slider(g, "Colour temperature", "light_kelvin", KELVIN_MIN, KELVIN_MAX, 100, 0, " K",
+                          subtitle="Warm ← → cool")
+        cct.add_css_class("cct-row")
+        row = Adw.PreferencesRow(activatable=False)
+        box = Gtk.Box(spacing=6, margin_top=10, margin_bottom=10, margin_start=12, margin_end=12,
+                      homogeneous=True)
+        for name, bri, k in LIGHT_PRESETS:
+            b = Gtk.Button(label=f"{name}\n{bri} % · {k} K")
+            b.get_child().set_justify(Gtk.Justification.CENTER)
+            b.connect("clicked", lambda _b, bri=bri, k=k: self._light_preset(bri, k))
+            box.append(b)
+        row.set_child(box)
+        g.add(row)
 
     def _page_camera(self):
         page = self._page("camera", "Camera", "camera-web-symbolic")
@@ -869,6 +918,60 @@ class Window(Adw.ApplicationWindow):
                         license_type=Gtk.License.MIT_X11, website=WEBSITE,
                         issue_url=f"{WEBSITE}/issues").present(self)
 
+    # ================================================================ studio light
+
+    def _light_desired(self) -> Desired:
+        return Desired(self.s.light_on, self.s.light_brightness, self.s.light_kelvin)
+
+    def _light_changed(self, attr):
+        if attr == "light_enabled":
+            if self.s.light_enabled:
+                self.light.start(self._light_desired())
+            else:
+                threading.Thread(target=self.light.stop, daemon=True).start()
+        elif self.s.light_enabled:
+            self.light.apply(self._light_desired())
+
+    def _light_preset(self, bri, k):
+        self.s.light_on, self.s.light_brightness, self.s.light_kelvin = True, bri, k
+        self._refresh_all()
+        if self.s.light_enabled:
+            self.light.apply(self._light_desired())
+
+    def _on_light_reading(self, r):
+        self.s.light_brightness, self.s.light_kelvin = r["brightness"], r["kelvin"]
+        self._refresh_all()
+        return False
+
+    def _on_light_status(self, state, detail):
+        texts = {
+            "off": "Off",
+            "unpaired": "No light paired yet",
+            "searching": "Looking for the light…",
+            "connected": "Connected",
+        }
+        actions = {"unpaired": "Pair…", "pairing-failed": "Try Again", "unavailable": "Retry"}
+        self.light_status_row.set_subtitle(GLib.markup_escape_text(texts.get(state) or detail or state))
+        self.light_action.set_label(actions.get(state, ""))
+        self.light_action.set_visible(state in actions)
+        self.light_btn_header.set_tooltip_text(
+            "Studio light on/off" + ("" if state == "connected" else f" ({texts.get(state) or 'not connected'})"))
+        return False
+
+    def _on_light_action(self, *_):
+        if self.light.state == "unavailable":
+            self.light.reconnect()
+            return
+        dlg = Adw.AlertDialog(
+            heading="Pair a studio light",
+            body="A light can only belong to one app. First remove it in SmallGoGo (or factory-reset it), "
+                 "keep it powered on, and close SmallGoGo on your phone. Pairing takes about 20 seconds.")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("pair", "Pair")
+        dlg.set_response_appearance("pair", Adw.ResponseAppearance.SUGGESTED)
+        dlg.connect("response", lambda _d, r: r == "pair" and self.light.pair())
+        dlg.present(self)
+
     # ================================================================ persistence / shutdown
 
     def _queue_save(self):
@@ -905,6 +1008,7 @@ class Window(Adw.ApplicationWindow):
         return False
 
     def shutdown(self):
+        self.light.stop()
         if self.pipeline.is_alive():
             self.pipeline.stop()
             self.pipeline.join(timeout=3)

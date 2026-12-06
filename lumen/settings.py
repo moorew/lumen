@@ -75,6 +75,12 @@ class Settings:
     logo_size: int = 15
     logo_opacity: int = 90
 
+    # studio light (SmallRig SmallGoGo, Bluetooth Mesh)
+    light_enabled: bool = False
+    light_on: bool = True
+    light_brightness: int = 50     # %
+    light_kelvin: int = 4300       # 2700..6500
+
     show_stats: bool = False
     run_in_background: bool = True
     start_at_login: bool = False
@@ -82,7 +88,8 @@ class Settings:
 
     # keys that describe the picture (saved in presets); device/output keys are left out
     PRESET_EXCLUDE = ("camera", "capture_size", "output_size", "fps", "paused", "hw_controls", "show_stats",
-                      "run_in_background", "start_at_login", "background_notice_shown")
+                      "run_in_background", "start_at_login", "background_notice_shown",
+                      "light_enabled", "light_on", "light_brightness", "light_kelvin")
 
     def to_dict(self, preset: bool = False) -> dict:
         d = dataclasses.asdict(self)

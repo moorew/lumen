@@ -2,3 +2,6 @@
 # MediaPipe brings in OpenCV (opencv-contrib-python).
 numpy>=1.26
 mediapipe>=0.10.9
+# Studio light (SmallRig SmallGoGo lights over Bluetooth Mesh)
+bleak>=0.22
+cryptography>=41
