@@ -21,6 +21,8 @@ It runs on your computer, with no account, cloud service or telemetry.
 - **Camera control:** choose the device and capture resolution, rotate or straighten the picture,
   and change the webcam's own hardware settings (white balance, power-line frequency, etc.).
 - **Presets:** save and switch between named setups.
+- **Studio light:** turn a SmallRig Bluetooth light on and off and set its brightness and colour
+  temperature from Lumen (optional; see [Studio light](#studio-light)).
 - **Privacy:** a one-click camera-off button. When the window is closed, the webcam only turns on
   while an app is actually using Lumen Camera.
 
@@ -57,7 +59,7 @@ cd ~/.local/share/lumen-app
 ```
 
 `install.sh` creates a private Python environment inside the folder (MediaPipe, OpenCV and NumPy,
-about 600 MB), adds **Lumen** to your app menu and puts a `lumen` command in `~/.local/bin`. It
+about 600 MB, plus `bleak` and `cryptography` for the studio light), adds **Lumen** to your app menu and puts a `lumen` command in `~/.local/bin`. It
 doesn't need root. If something is missing, it tells you which package to install.
 
 **3. Create the virtual camera (once)**
@@ -104,6 +106,28 @@ Closing the window doesn't quit Lumen. It keeps running so Lumen Camera stays av
 
 Most webcams take 1–3 seconds to start, so apps see a brief "Starting camera…" card when they connect.
 
+## Studio light
+
+Lumen can control a SmallRig light that normally uses the **SmallGoGo** app, for example the
+RC 120B bi-colour panel, over your computer's Bluetooth. It has been tested with the RC 120B.
+These lights are Bluetooth Mesh devices, and a light can belong to only one app at a time.
+
+1. In SmallGoGo, delete the light (or factory-reset it). Close SmallGoGo on your phone.
+2. In Lumen, open the **Light** page, turn on **Control a studio light**, click **Pair…** and
+   keep the light powered for about 20 seconds.
+3. Use the switch, the sliders or a preset. The lightbulb button in the header bar turns it on and off.
+
+Lumen keeps one Bluetooth connection open while it runs (including in the background), and
+reconnects by itself if the light loses power. The network keys are saved in
+`~/.config/lumen/studio-light/mesh.json`; if you delete that file you need to reset the light
+before pairing it again.
+
+For troubleshooting there is a command-line tool (quit Lumen first, as the light accepts one
+connection at a time): `.venv/bin/python -m lumen.studiolight scan | status | on | off | set -b 50 -k 4300`.
+
+The protocol comes from [vaultmastr/studio-lights](https://github.com/vaultmastr/studio-lights) and
+[poncho-dlv/klixa-lan-devices](https://github.com/poncho-dlv/klixa-lan-devices).
+
 ## Troubleshooting
 
 **Lumen Camera doesn't appear in my app.** Lumen must be running (the window can be closed).
@@ -143,6 +167,7 @@ and only opens the webcam then.
 | `lumen/pipeline.py` | Capture → effects → virtual camera, on a worker thread |
 | `lumen/effects.py` | All image processing |
 | `lumen/v4l2.py` | Device discovery, capture modes, hardware controls, loopback output and usage events |
+| `lumen/studiolight/` | Studio light: Bluetooth Mesh provisioning and proxy (`bleak`), SmallGoGo commands, background controller |
 | `lumen/settings.py` | Settings and presets (`~/.config/lumen`) |
 | `lumen/setup-virtual-camera.sh` | One-time v4l2loopback setup (run as root) |
 | `lumen/models/` | MediaPipe face detection and selfie segmentation models |
