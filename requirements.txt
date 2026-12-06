@@ -1,0 +1,4 @@
+# Python dependencies (GTK, libadwaita, PyGObject and pycairo come from the system; see README).
+# MediaPipe brings in OpenCV (opencv-contrib-python).
+numpy>=1.26
+mediapipe>=0.10.9

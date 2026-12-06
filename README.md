@@ -1,0 +1,160 @@
+# Lumen
+
+**A webcam studio for Linux.** Lumen improves and restyles your webcam picture, then makes the
+result available to every video app as a virtual webcam called **Lumen Camera**. That includes
+Zoom, Google Meet, Teams, Discord, Slack, OBS and any browser.
+
+It runs on your computer, with no account, cloud service or telemetry.
+
+## Features
+
+- **Image:** exposure, brightness, contrast, gamma, temperature, tint, saturation, vibrance,
+  sharpen or soften, a low-light boost, and automatic exposure that keeps your face well lit.
+- **Background:** portrait blur, privacy blur, or replace it with an image or a solid colour.
+  Uses AI person detection, or a green/blue screen if you have one.
+- **Framing:** manual zoom and pan, *Follow face* (keeps you centred as you move) and *Auto zoom*
+  (also keeps you at a consistent size).
+- **Lighting:** a spotlight that lights you and gently darkens the room, plus a vignette.
+- **Looks:** 12 built-in colour styles with live previews and an intensity slider. You can import
+  your own `.cube` LUTs.
+- **Overlays:** a name tag (title, subtitle, accent colour) and a logo or watermark.
+- **Camera control:** choose the device and capture resolution, rotate or straighten the picture,
+  and change the webcam's own hardware settings (white balance, power-line frequency, etc.).
+- **Presets:** save and switch between named setups.
+- **Privacy:** a one-click camera-off button. When the window is closed, the webcam only turns on
+  while an app is actually using Lumen Camera.
+
+## Requirements
+
+- Linux with GTK 4.12+ and libadwaita 1.5+, for example Ubuntu 24.04+, Debian 13+, Fedora 40+,
+  Zorin OS 18, Linux Mint 22 or Pop!_OS 24.04. It works best on GNOME but runs on any desktop.
+- Python 3.10 or newer.
+- A USB webcam (any UVC camera).
+- The `v4l2loopback` kernel module, which provides the virtual camera.
+
+## Install
+
+**1. Install the system packages**
+
+Ubuntu, Debian, Zorin, Mint, Pop!_OS:
+
+```sh
+sudo apt install git python3-venv python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 v4l2loopback-dkms
+```
+
+Fedora (v4l2loopback is in [RPM Fusion](https://rpmfusion.org/Configuration)):
+
+```sh
+sudo dnf install git python3-gobject python3-cairo gtk4 libadwaita v4l2loopback
+```
+
+**2. Get Lumen and install it**
+
+```sh
+git clone https://github.com/moorew/lumen.git ~/.local/share/lumen-app
+cd ~/.local/share/lumen-app
+./install.sh
+```
+
+`install.sh` creates a private Python environment inside the folder (MediaPipe, OpenCV and NumPy,
+about 600 MB), adds **Lumen** to your app menu and puts a `lumen` command in `~/.local/bin`. It
+doesn't need root. If something is missing, it tells you which package to install.
+
+**3. Create the virtual camera (once)**
+
+Open Lumen. A banner says the virtual camera isn't set up yet. Click **Set Up…** and enter your
+password. This loads `v4l2loopback` with a device named *Lumen Camera* and configures it to load
+at every boot. To do it yourself instead, run:
+
+```sh
+sudo sh lumen/setup-virtual-camera.sh
+```
+
+**4. Pick "Lumen Camera" in your video app**
+
+In Zoom, Meet, Teams, Discord or OBS, choose **Lumen Camera** as your camera. Any change you make in
+Lumen shows up there immediately.
+
+### Updating
+
+```sh
+cd ~/.local/share/lumen-app && git pull && ./install.sh
+```
+
+### Uninstalling
+
+```sh
+cd ~/.local/share/lumen-app && ./uninstall.sh
+```
+
+Then delete the folder. Your settings are in `~/.config/lumen`. `uninstall.sh` prints the two
+commands that remove the virtual camera configuration.
+
+## Running in the background
+
+Closing the window doesn't quit Lumen. It keeps running so Lumen Camera stays available, and:
+
+- **Your webcam stays off until an app starts using Lumen Camera.** It turns on when an app
+  connects, and off again a few seconds after the last app disconnects. Lumen idles the rest of the time.
+- To change settings, open **Lumen** from the app menu again. To stop it completely, choose **Quit**
+  from the main menu or press <kbd>Ctrl</kbd>+<kbd>Q</kbd>.
+- Turn on **Camera → Background running → Start at login** to have Lumen Camera available as soon
+  as you log in. Lumen then starts with no window.
+- To make closing the window quit Lumen, turn off **Keep running when closed**.
+
+Most webcams take 1–3 seconds to start, so apps see a brief "Starting camera…" card when they connect.
+
+## Troubleshooting
+
+**Lumen Camera doesn't appear in my app.** Lumen must be running (the window can be closed).
+The device only advertises itself while Lumen is feeding it, which is what lets browsers detect
+it. Restart the video app after starting Lumen, or reselect the camera.
+
+**"Set Up" fails, or the virtual camera disappears after a reboot, on a Secure Boot machine.**
+`v4l2loopback-dkms` builds a kernel module that must be signed. During installation Ubuntu asks
+you to create a MOK password and enrol the key at the next boot. If you skipped that, run
+`sudo dpkg-reconfigure v4l2loopback-dkms` and reboot. Some newer Ubuntu-based releases ship a
+pre-signed module with the kernel (`linux-modules-extra` / `linux-main-modules-v4l2loopback`), which avoids this.
+
+**OBS's virtual camera stopped working, or setup says v4l2loopback is in use.** OBS and Lumen
+share the same kernel module. Close OBS, run the setup again, then reopen OBS. You can also have
+OBS capture from *Lumen Camera* and add your scenes on top.
+
+**"Camera is busy or unavailable".** Another app is using your webcam directly. In that app, switch
+the camera to Lumen Camera instead of the physical webcam.
+
+**Flatpak apps (Discord, Zoom, browsers from Flathub).** These need camera access, usually through
+`--device=all`. Flatseal can grant it if Lumen Camera doesn't show up.
+
+**It's slow.** Turn on *Show performance stats* on the Camera page. 1080p capture is the best
+balance. 4K capture costs extra CPU for decoding, which only helps if you zoom in a lot.
+
+## How it works
+
+Lumen reads the webcam through OpenCV and talks to the camera's own controls through V4L2. Each frame
+passes through framing, colour, background separation (MediaPipe selfie segmentation), looks
+(3D LUTs), lighting and overlays. It then goes to a v4l2loopback device as I420 video. With the
+window closed, Lumen watches v4l2loopback's client-usage events to know when an app is streaming,
+and only opens the webcam then.
+
+| File | Purpose |
+|---|---|
+| `lumen/ui.py` | GTK 4 / libadwaita interface, background running and autostart |
+| `lumen/pipeline.py` | Capture → effects → virtual camera, on a worker thread |
+| `lumen/effects.py` | All image processing |
+| `lumen/v4l2.py` | Device discovery, capture modes, hardware controls, loopback output and usage events |
+| `lumen/settings.py` | Settings and presets (`~/.config/lumen`) |
+| `lumen/setup-virtual-camera.sh` | One-time v4l2loopback setup (run as root) |
+| `lumen/models/` | MediaPipe face detection and selfie segmentation models |
+
+Run from a checkout with `./run.sh` (or `./run.sh --background`).
+
+## Contributing
+
+Issues and pull requests are welcome. Lumen is a small, plain Python codebase with no build step.
+Please describe your distribution, desktop and webcam when reporting a problem.
+
+## Licence
+
+Lumen is released under the [MIT License](LICENSE). The bundled MediaPipe models are © Google LLC
+under the Apache License 2.0; see [NOTICE](NOTICE) for details and third-party credits.

@@ -1,0 +1,23 @@
+Lumen
+Copyright (c) 2026 Will Moore. Licensed under the MIT License (see LICENSE).
+
+This repository redistributes the following third-party files, unmodified:
+
+lumen/models/face_detector.tflite
+    MediaPipe BlazeFace (short range) face detection model.
+    Source: https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/latest/blaze_face_short_range.tflite
+    Copyright Google LLC. Licensed under the Apache License, Version 2.0.
+
+lumen/models/selfie_segmenter.tflite
+    MediaPipe Selfie Segmenter model.
+    Source: https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite
+    Copyright Google LLC. Licensed under the Apache License, Version 2.0.
+
+You may obtain a copy of the Apache License, Version 2.0 at
+    https://www.apache.org/licenses/LICENSE-2.0
+Unless required by applicable law or agreed to in writing, these files are distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+
+Lumen also depends on, but does not include: OpenCV (Apache-2.0), MediaPipe (Apache-2.0),
+NumPy (BSD-3-Clause), PyGObject, GTK 4 and libadwaita (LGPL-2.1-or-later), pycairo
+(LGPL-2.1 / MPL-1.1) and the v4l2loopback kernel module (GPL-2.0).
