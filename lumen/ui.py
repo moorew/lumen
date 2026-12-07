@@ -53,8 +53,12 @@ POSITIONS = [("bottom-left", "Bottom left"), ("bottom-right", "Bottom right"),
 ROTATIONS = [(0, "None"), (90, "90° clockwise"), (180, "180°"), (270, "90° anticlockwise")]
 
 
-def bgr_texture(frame: np.ndarray) -> Gdk.Texture:
+def bgr_texture(frame: np.ndarray, max_w: int = 0) -> Gdk.Texture:
     h, w = frame.shape[:2]
+    if 0 < max_w < w:
+        # the preview is drawn smaller than the output: copy and upload only what is shown
+        frame = cv2.resize(frame, (max_w, max(1, round(h * max_w / w))), interpolation=cv2.INTER_AREA)
+        h, w = frame.shape[:2]
     data = GLib.Bytes.new(np.ascontiguousarray(frame).tobytes())
     return Gdk.MemoryTexture.new(w, h, Gdk.MemoryFormat.B8G8R8, data, w * 3)
 
@@ -92,7 +96,10 @@ class Window(Adw.ApplicationWindow):
         self.pipeline.start()
         self.connect("notify::visible", self._update_preview_wanted)
         self.connect("notify::suspended", self._update_preview_wanted)
+        self.connect("notify::is-active", self._on_active_changed)
+        self._last_active = GLib.get_monotonic_time()
         self._update_preview_wanted()
+        GLib.timeout_add_seconds(10, self._update_preview_wanted)
         GLib.timeout_add(500, self._tick_status)
         GLib.timeout_add(1500, self._tick_thumbnails)
         self.connect("close-request", self._on_close)
@@ -745,7 +752,8 @@ class Window(Adw.ApplicationWindow):
         self._frame_queued = False
         f = self._frame
         if f is not None and self.get_mapped():
-            self.picture.set_paintable(bgr_texture(f))
+            width = self.picture.get_width() * self.picture.get_scale_factor()
+            self.picture.set_paintable(bgr_texture(f, width))
         return False
 
     def _tick_status(self):
@@ -987,8 +995,20 @@ class Window(Adw.ApplicationWindow):
             print(f"lumen: could not save settings: {e}")
         return False
 
+    def _on_active_changed(self, *_):
+        self._last_active = GLib.get_monotonic_time()
+        self._update_preview_wanted()
+
     def _update_preview_wanted(self, *_):
-        self.pipeline.preview_wanted = self.get_visible() and not self.is_suspended()
+        """The preview keeps the webcam on, so only while someone may be looking at it.
+        A window left open behind others counts as on screen, so after PREVIEW_IDLE
+        unfocused seconds the preview pauses (an app using Lumen Camera keeps it running);
+        focusing the window resumes it."""
+        shown = self.get_visible() and not self.is_suspended()
+        attended = self.is_active() or GLib.get_monotonic_time() - self._last_active < PREVIEW_IDLE * 1e6
+        self.pipeline.preview_wanted = shown and attended
+        self.pipeline.preview_idle = shown and not attended
+        return True
 
     def _on_close(self, *_):
         app = self.get_application()
@@ -1016,6 +1036,9 @@ class Window(Adw.ApplicationWindow):
             self._hw.close()
             self._hw = None
         self._save()
+
+
+PREVIEW_IDLE = 120   # seconds
 
 
 AUTOSTART_FILE = Path(GLib.get_user_config_dir()) / "autostart" / f"{APP_ID}.desktop"

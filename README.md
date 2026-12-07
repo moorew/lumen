@@ -98,6 +98,8 @@ Closing the window doesn't quit Lumen. It keeps running so Lumen Camera stays av
 
 - **Your webcam stays off until an app starts using Lumen Camera.** It turns on when an app
   connects, and off again a few seconds after the last app disconnects. Lumen idles the rest of the time.
+- An open window left in the background doesn't keep the webcam on either. After two minutes
+  without focus, the preview pauses (unless an app is using Lumen Camera); click the window to resume.
 - To change settings, open **Lumen** from the app menu again. To stop it completely, choose **Quit**
   from the main menu or press <kbd>Ctrl</kbd>+<kbd>Q</kbd>.
 - Turn on **Camera → Background running → Start at login** to have Lumen Camera available as soon

@@ -13,6 +13,11 @@ from .settings import Settings
 
 
 STANDBY_LINGER = 8.0   # seconds the webcam stays on after the last viewer leaves
+# OpenCV defaults to one worker per CPU (16 here). Each 1080p frame is a chain of small
+# operations, and the extra workers mostly spin waiting for work: measured on a Ryzen with
+# 16 threads, 4 threads take the same time per frame for about a third of the CPU.
+CV_THREADS = 4
+FACE_EVERY = 3         # with manual framing the face only drives exposure/spotlight: every 3rd frame is plenty
 
 
 @dataclass
@@ -60,6 +65,8 @@ class Pipeline(threading.Thread):
         self._msg_cache = {}
         self.reopen_camera = threading.Event()
         self.preview_wanted = False    # set by the UI while its preview is on screen
+        self.preview_idle = False      # set by the UI when it paused an unattended preview
+        self._face_n = 0
         self._usage: v4l2.UsageMonitor | None = None
         self._last_wanted = -1e9
         self._usage_unsupported = False
@@ -80,6 +87,7 @@ class Pipeline(threading.Thread):
                 self.face.close()
 
     def _loop(self):
+        cv2.setNumThreads(CV_THREADS)
         frames, t_fps = 0, time.monotonic()
         while not self._halt.is_set():
             s = self.s
@@ -98,7 +106,9 @@ class Pipeline(threading.Thread):
             self.status.standby = standby
             if standby:
                 self._close_capture()
-                out = self._message(out_w, out_h, "Lumen Camera", "Starting camera…")
+                out = (self._message(out_w, out_h, "Preview paused", "Click here to turn the camera back on")
+                       if self.preview_idle else
+                       self._message(out_w, out_h, "Lumen Camera", "Starting camera…"))
                 time.sleep(0.2)
             elif s.paused:
                 self._close_capture()
@@ -140,7 +150,11 @@ class Pipeline(threading.Thread):
         if need_face:
             if self.face is None:
                 self.face = effects.FaceTracker()
-            face = self.face.detect(frame)
+            self._face_n += 1
+            if s.framing == "manual" and self._face_n % FACE_EVERY:
+                face = self.face.box           # last detection; the box moves slowly
+            else:
+                face = self.face.detect(frame)
 
         crop = self.framer.update(s, fw, fh, face, out_w / out_h)
         img = self.framer.render(frame, crop, out_w, out_h, s.tilt)
