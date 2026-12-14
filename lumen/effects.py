@@ -42,7 +42,10 @@ def _sat_lut(saturation, vibrance):
     s = s * (1 + saturation / 100.0)
     v = vibrance / 100.0
     s = s + v * 1.6 * s * (1 - np.clip(s, 0, 1)) if v > 0 else s * (1 + v * 0.6 * (1 - s))
-    return np.clip(s * 255 + 0.5, 0, 255).astype(np.uint8)
+    sat = np.clip(s * 255 + 0.5, 0, 255).astype(np.uint8)
+    ident = np.arange(256, dtype=np.uint8)
+    # applied to all three HSV channels in one pass: hue and value pass through unchanged
+    return np.ascontiguousarray(np.stack([ident, sat, ident], -1).reshape(1, 256, 3))
 
 
 class ColorStage:
@@ -74,9 +77,8 @@ class ColorStage:
         if ev or s.brightness or s.contrast or s.gamma or s.temperature or s.tint:
             img = cv2.LUT(img, _tone_lut(ev, s.brightness, s.contrast, s.gamma, s.temperature, s.tint))
         if s.saturation or s.vibrance:
-            h, sat, v = cv2.split(cv2.cvtColor(img, cv2.COLOR_BGR2HSV))
-            sat = cv2.LUT(sat, _sat_lut(s.saturation, s.vibrance))
-            img = cv2.cvtColor(cv2.merge((h, sat, v)), cv2.COLOR_HSV2BGR)
+            hsv = cv2.LUT(cv2.cvtColor(img, cv2.COLOR_BGR2HSV), _sat_lut(s.saturation, s.vibrance))
+            img = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
         if s.sharpness > 0:
             a = s.sharpness / 100.0 * 1.5
             blur = cv2.GaussianBlur(img, (0, 0), 1.6)
@@ -96,12 +98,18 @@ class ColorStage:
         clahe = self._clahe.get(key)
         if clahe is None:
             clahe = self._clahe[key] = cv2.createCLAHE(clipLimit=1.0 + 2.5 * key, tileGridSize=(8, 8))
-        y, cr, cb = cv2.split(cv2.cvtColor(img, cv2.COLOR_BGR2YCrCb))
+        ycc = cv2.cvtColor(img, cv2.COLOR_BGR2YCrCb)
+        y = cv2.extractChannel(ycc, 0)
         y2 = clahe.apply(y)
         # also lift shadows a little
         lift = (255 * (np.arange(256) / 255.0) ** (1 - 0.35 * a)).astype(np.uint8)
         y2 = cv2.LUT(y2, lift)
         y = cv2.addWeighted(y, 1 - a, y2, a, 0)
+        if a <= 0.2:
+            # only luma changes: write it back in place (half the cost of split + merge)
+            cv2.insertChannel(y, ycc, 0)
+            return cv2.cvtColor(ycc, cv2.COLOR_YCrCb2BGR)
+        _, cr, cb = cv2.split(ycc)
         # denoise chroma, which gets ugly when boosting a dark image
         if a > 0.2:
             cr = cv2.GaussianBlur(cr, (5, 5), 0)
@@ -291,6 +299,8 @@ def parse_cube(path: str) -> np.ndarray:
 class LookStage:
     def __init__(self):
         self._cache: dict[str, np.ndarray | None] = {}
+        self._curves: dict = {}        # key -> per-channel curves if the look is separable, else None
+        self._lut1d = (None, None)     # ((key, intensity), 1D LUT with the intensity mixed in)
 
     def table(self, key: str):
         if key in self._cache:
@@ -307,23 +317,41 @@ class LookStage:
         self._cache[key] = packed
         return packed
 
-    _v = np.arange(256, dtype=np.int32) >> 2
-    _SHIFT = np.ascontiguousarray(np.stack([_v << 12, _v << 6, _v], -1).reshape(1, 256, 3))
-    _ONES = np.array([[1, 1, 1]], np.float32)
+    # grid coordinates per pixel for cv2.remap: x = r>>2, y = (b>>2)*64 + (g>>2)
+    _v = np.arange(256, dtype=np.int16) >> 2
+    _SHIFT = np.ascontiguousarray(np.stack([_v << 6, _v, _v], -1).reshape(1, 256, 3))
+    _TO_XY = np.array([[0, 0, 1], [1, 1, 0]], np.float32)
 
     @staticmethod
     def pack(tab):
-        p = np.zeros((tab.shape[0], 4), np.uint8)
-        p[:, :3] = tab
-        return p.view(np.uint32).ravel()
+        # the 64³ table as a 4096×64 image (row = b*64 + g, column = r)
+        return np.ascontiguousarray(tab.reshape(GRID * GRID, GRID, 3))
 
     @classmethod
     def lookup(cls, img, packed):
-        # grid index per pixel: (b>>2)<<12 | (g>>2)<<6 | r>>2, all done in OpenCV for speed
-        idx = cv2.transform(cv2.LUT(img, cls._SHIFT), cls._ONES)
-        out = np.take(packed, idx).view(np.uint8).reshape(img.shape[0], img.shape[1], 4)
+        # a nearest-neighbour remap is the table lookup, multithreaded and vectorised by OpenCV
+        # (twice as fast as numpy.take on the packed table, with identical output)
+        xy = cv2.transform(cv2.LUT(img, cls._SHIFT), cls._TO_XY)
+        out = cv2.remap(packed, xy, None, cv2.INTER_NEAREST)
         # add back the sub-grid remainder so gradients don't band
-        return cv2.add(cv2.cvtColor(out, cv2.COLOR_BGRA2BGR), cv2.bitwise_and(img, (3, 3, 3, 0)))
+        return cv2.add(out, cv2.bitwise_and(img, (3, 3, 3, 0)))
+
+    def curves(self, key):
+        """For a look where each output channel depends only on the same input channel (Warm,
+        Cool, many .cube files) the 3D table is three curves: return them as a 256-entry lookup
+        per channel giving exactly what lookup() gives, else None."""
+        if key not in self._curves:
+            tab = self.table(key)
+            res = None
+            if tab is not None:
+                t = tab.reshape(GRID, GRID, GRID, 3)          # [b][g][r] -> BGR
+                if (np.ptp(t[..., 0], axis=(1, 2)).max() == 0 and np.ptp(t[..., 1], axis=(0, 2)).max() == 0
+                        and np.ptp(t[..., 2], axis=(0, 1)).max() == 0):
+                    x = np.arange(256)
+                    grids = (t[:, 0, 0, 0], t[0, :, 0, 1], t[0, 0, :, 2])
+                    res = np.stack([np.minimum(g.astype(np.int32)[x >> 2] + (x & 3), 255) for g in grids], -1)
+            self._curves[key] = res
+        return self._curves[key]
 
     def apply(self, img, key, intensity):
         if key == "none" or intensity <= 0:
@@ -331,6 +359,15 @@ class LookStage:
         tab = self.table(key)
         if tab is None:
             return img
+        curves = self.curves(key)
+        if curves is not None:
+            # one pass of cv2.LUT, intensity included: ~1 ms instead of ~15 ms at 1080p
+            if self._lut1d[0] != (key, intensity):
+                a = min(intensity, 100) / 100.0
+                x = np.arange(256, dtype=np.float64)[:, None]
+                lut = np.clip(np.rint(x * (1 - a) + curves * a), 0, 255).astype(np.uint8)
+                self._lut1d = ((key, intensity), np.ascontiguousarray(lut.reshape(1, 256, 3)))
+            return cv2.LUT(img, self._lut1d[1])
         out = self.lookup(img, tab)
         if intensity >= 100:
             return out
@@ -385,6 +422,9 @@ class FaceTracker:
             pass
 
 
+SEG_EVERY = 2   # run person segmentation on every 2nd frame
+
+
 class PersonSegmenter:
     def __init__(self):
         _quiet_mediapipe()
@@ -395,8 +435,17 @@ class PersonSegmenter:
             base_options=BaseOptions(model_asset_path=str(MODELS / "selfie_segmenter.tflite")),
             output_confidence_masks=True, output_category_mask=False))
         self.prev = None
+        self._n = 0
 
     def mask(self, frame):
+        """Like mask_now, but only runs the model every SEG_EVERY frames and reuses the last
+        mask in between (the person barely moves in 1/30 s; Google Meet does the same)."""
+        self._n += 1
+        if self.prev is not None and self._n % SEG_EVERY:
+            return self.prev
+        return self.mask_now(frame)
+
+    def mask_now(self, frame):
         """Person confidence, float32 0..1 at reduced resolution (temporally smoothed)."""
         h, w = frame.shape[:2]
         scale = 384.0 / max(w, h)
@@ -529,13 +578,16 @@ class BackgroundStage:
     def _blurred(img, small_mask, strength, privacy):
         """Background blur that doesn't let the person bleed into it (normalised blur)."""
         h, w = img.shape[:2]
-        div = 8 if privacy else 4
+        a = strength / 100.0
+        sigma = (2.0 + 10.0 * a) if not privacy else (6.0 + 14.0 * a)
+        # sigma is in 1/4-size pixels; a wide blur looks the same computed at 1/8 size, for 1/4 of the work
+        div = 8 if privacy or sigma >= 6 else 4
+        if div == 8 and not privacy:
+            sigma /= 2
         sw, sh = max(8, w // div), max(8, h // div)
         small = cv2.resize(img, (sw, sh), interpolation=cv2.INTER_AREA).astype(np.float32)
         wgt = 1.0 - cv2.resize(small_mask, (sw, sh), interpolation=cv2.INTER_AREA)
         wgt = np.clip(wgt * 1.4 - 0.2, 0, 1) + 1e-3
-        a = strength / 100.0
-        sigma = (2.0 + 10.0 * a) if not privacy else (6.0 + 14.0 * a)
         num = cv2.GaussianBlur(small * wgt[..., None], (0, 0), sigma)
         den = cv2.GaussianBlur(wgt, (0, 0), sigma)
         out = num / den[..., None]
@@ -625,11 +677,27 @@ class Framer:
 class LightStage:
     def __init__(self):
         self.center = (0.5, 0.45)
+        self._key = None
+        self._gain = None
 
     def apply(self, img, s, face_norm):
         if not s.spotlight and not s.vignette:
             return img
+        if s.spotlight and face_norm is not None:
+            tx, ty = face_norm
+            cx, cy = self.center
+            self.center = (cx + (tx - cx) * 0.1, cy + (ty - cy) * 0.1)
         h, w = img.shape[:2]
+        # building the gain image costs ~10 ms at 1080p; the light only needs rebuilding once
+        # the spot has drifted by a few pixels (1/400 of the width)
+        key = (w, h, s.vignette, s.spotlight,
+               round(self.center[0] * 400) if s.spotlight else 0, round(self.center[1] * 400) if s.spotlight else 0)
+        if key != self._key:
+            self._key = key
+            self._gain = self._build(w, h, s)
+        return cv2.multiply(img, self._gain, scale=1 / 128.0)
+
+    def _build(self, w, h, s):
         gw, gh = 160, max(2, int(160 * h / w))
         ys, xs = np.mgrid[0:gh, 0:gw].astype(np.float32)
         xs, ys = xs / (gw - 1), ys / (gh - 1)
@@ -639,10 +707,6 @@ class LightStage:
             d = np.sqrt(((xs - 0.5) * aspect) ** 2 + (ys - 0.5) ** 2) / math.sqrt((aspect / 2) ** 2 + 0.25)
             gain *= 1 - (s.vignette / 100.0) * 0.75 * np.clip((d - 0.45) / 0.55, 0, 1) ** 1.6
         if s.spotlight:
-            if face_norm is not None:
-                tx, ty = face_norm
-                cx, cy = self.center
-                self.center = (cx + (tx - cx) * 0.1, cy + (ty - cy) * 0.1)
             cx, cy = self.center
             d = np.sqrt(((xs - cx) * aspect) ** 2 + (ys - cy - 0.15) ** 2)
             a = s.spotlight / 100.0
@@ -651,7 +715,7 @@ class LightStage:
             gain *= (1 + 0.12 * a) - a * 0.65 * fall
         g = cv2.resize(gain, (w, h), interpolation=cv2.INTER_LINEAR)
         g8 = np.clip(g * 128, 0, 255).astype(np.uint8)
-        return cv2.multiply(img, cv2.merge((g8, g8, g8)), scale=1 / 128.0)
+        return cv2.merge((g8, g8, g8))
 
 
 # =============================================================== overlays

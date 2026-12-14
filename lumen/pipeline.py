@@ -18,6 +18,12 @@ STANDBY_LINGER = 8.0   # seconds the webcam stays on after the last viewer leave
 # 16 threads, 4 threads take the same time per frame for about a third of the CPU.
 CV_THREADS = 4
 FACE_EVERY = 3         # with manual framing the face only drives exposure/spotlight: every 3rd frame is plenty
+FACE_EVERY_TRACKING = 2  # follow/auto zoom ease the crop towards the face, so every 2nd frame is enough
+# MJPEG frames are decoded by Lumen rather than OpenCV, so that a camera frame bigger than the
+# output can be decoded straight at 1/2 or 1/4 size (libjpeg-turbo scales in the DCT, which skips
+# most of the decoding work and the resize afterwards). 4K → 1080p: ~34 ms → ~22 ms per frame.
+RAW_MJPEG_FAILS = 5    # undecodable raw frames in a row before falling back to OpenCV's decoder
+_REDUCED = {1: cv2.IMREAD_COLOR, 2: cv2.IMREAD_REDUCED_COLOR_2, 4: cv2.IMREAD_REDUCED_COLOR_4}
 
 
 @dataclass
@@ -49,6 +55,8 @@ class Pipeline(threading.Thread):
         self.status = Status()
         self.latest: np.ndarray | None = None      # last output frame (BGR)
         self.raw_latest: np.ndarray | None = None  # last framed frame before colour/look, for thumbnails
+        self.latest_input: np.ndarray | None = None  # last decoded camera frame
+        self.frame_size: tuple[int, int] | None = None  # camera frame size after rotation
         self._halt = threading.Event()
         self._cap = None
         self._cap_key = None
@@ -67,6 +75,11 @@ class Pipeline(threading.Thread):
         self.preview_wanted = False    # set by the UI while its preview is on screen
         self.preview_idle = False      # set by the UI when it paused an unattended preview
         self._face_n = 0
+        self._raw_mjpeg = False        # reading undecoded MJPEG from the camera
+        self._raw_fails = 0
+        self._raw_disabled = False     # this camera's raw frames could not be decoded
+        self._reduce = 1               # JPEG decode reduction (1, 2 or 4) for the next frame
+        self._frame_reduce = 1         # reduction the current frame was decoded with
         self._usage: v4l2.UsageMonitor | None = None
         self._last_wanted = -1e9
         self._usage_unsupported = False
@@ -144,6 +157,8 @@ class Pipeline(threading.Thread):
         elif s.rotation == 270:
             frame = cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
         fh, fw = frame.shape[:2]
+        # in full-resolution pixels (a reduced decode is the same picture), for the widget's pan limits
+        self.frame_size = (fw * self._frame_reduce, fh * self._frame_reduce)
 
         need_face = s.framing != "manual" or s.face_exposure or s.spotlight
         face = None
@@ -151,7 +166,7 @@ class Pipeline(threading.Thread):
             if self.face is None:
                 self.face = effects.FaceTracker()
             self._face_n += 1
-            if s.framing == "manual" and self._face_n % FACE_EVERY:
+            if self._face_n % (FACE_EVERY if s.framing == "manual" else FACE_EVERY_TRACKING):
                 face = self.face.box           # last detection; the box moves slowly
             else:
                 face = self.face.detect(frame)
@@ -228,6 +243,11 @@ class Pipeline(threading.Thread):
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         aw, ah = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         fcc = int(cap.get(cv2.CAP_PROP_FOURCC)).to_bytes(4, "little").decode(errors="replace")
+        # hand us the JPEG bytes instead of a full-size decoded frame (see _decode)
+        self._raw_mjpeg = (fcc == "MJPG" and not self._raw_disabled
+                           and bool(cap.set(cv2.CAP_PROP_CONVERT_RGB, 0)))
+        self._raw_fails = 0
+        self._reduce = 1
         self._cap = cap
         self._cap_key = (cam.bus, self.s.capture_size)
         self.status.camera = cam.card.split(":")[0].strip()
@@ -277,7 +297,51 @@ class Pipeline(threading.Thread):
             self._close_capture()
             self._next_open = time.monotonic() + 1.0
             return None
+        if self._raw_mjpeg and (frame.ndim == 2 and frame.shape[0] == 1 or frame.ndim == 1):
+            return self._decode(frame)
+        self._frame_reduce = 1
         return frame
+
+    def _decode(self, jpeg):
+        """Decode a raw MJPEG frame, at reduced size when the output doesn't need every pixel."""
+        frame = cv2.imdecode(jpeg, _REDUCED[self._reduce])
+        if frame is None:
+            # a corrupt frame now and then is normal over USB; a camera whose frames never decode
+            # (e.g. one that leaves out the Huffman tables) goes back to OpenCV's own decoder
+            self._raw_fails += 1
+            if self._raw_fails >= RAW_MJPEG_FAILS:
+                self._raw_disabled = True
+                self.reopen_camera.set()
+            return self.latest_input
+        self._raw_fails = 0
+        self._frame_reduce = self._reduce
+        fh, fw = frame.shape[:2]
+        r = self._pick_reduce(fw * self._reduce, fh * self._reduce)
+        if r != self._reduce and self.face is not None and self.face.box is not None:
+            k = self._reduce / r       # the next frame has a different size: keep the face box in step
+            self.face.box = tuple(int(v * k) for v in self.face.box)
+        self._reduce = r
+        self.latest_input = frame
+        return frame
+
+    def _pick_reduce(self, full_w, full_h):
+        """Largest decode reduction (1, 2 or 4) that still gives the crop at least as many pixels
+        as the output, so reducing never costs sharpness."""
+        s = self.s
+        out_w, out_h = _size(s.output_size)
+        if s.rotation in (90, 270):
+            full_w, full_h = full_h, full_w
+        aspect = out_w / out_h
+        base_w = min(full_w, full_h * aspect)
+        # the crop is as small as the most zoomed-in of now and where framing is heading
+        zoom = max(self.framer.zoom, self.framer.target[2], s.zoom if s.framing == "manual" else 1.0, 1.0)
+        if abs(s.tilt) >= 0.05:
+            zoom *= 1.25               # straightening zooms in further to hide the corners
+        crop_w = base_w / zoom
+        for r in (4, 2):
+            if crop_w / r >= out_w - 1:
+                return r
+        return 1
 
     # ---------------------------------------------------------------- virtual camera
 
