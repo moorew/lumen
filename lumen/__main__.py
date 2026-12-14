@@ -10,6 +10,10 @@ os.environ.setdefault("OPENCV_THREAD_POOL_ACTIVE_WAIT_MAIN", "0")
 
 
 def main():
+    if "--widget" in sys.argv[1:]:
+        # the floating controls: GTK only, no camera stack
+        from .widget import main as widget_main
+        return widget_main([a for a in sys.argv if a != "--widget"])
     from .ui import LumenApp
     return LumenApp().run(sys.argv)
 
