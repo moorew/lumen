@@ -122,3 +122,16 @@ def test_seq_shared_between_processes(tmp_path):
     a = MeshNet(p)
     b = MeshNet(p)
     assert [a.next_seq(), b.next_seq(), a.next_seq()] == [0, 1, 2]
+
+
+def test_ha_commands():
+    from lumen.studiolight.homeassistant import parse_command, state_payload, discovery_payload
+    assert parse_command(b'{"state":"OFF"}') == {"on": False}
+    assert parse_command(b'{"state":"ON","brightness":42,"color_temp":5000}') == {"on": True, "brightness": 42, "kelvin": 5000}
+    assert parse_command(b'{"state":"ON","color_temp":9000}') == {"on": True, "kelvin": 6500}
+    assert parse_command(b'{"state":"ON","brightness":0}') == {"on": False}
+    assert parse_command(b"garbage") is None
+    assert json.loads(state_payload(True, 50, 4300)) == {"state": "ON", "brightness": 50, "color_mode": "color_temp", "color_temp": 4300}
+    d = discovery_payload("1.0")
+    assert d["unique_id"] == "smallrig_rc120b_studio" and d["device"]["name"] == "Studio Light Control"
+    assert (d["min_kelvin"], d["max_kelvin"], d["brightness_scale"]) == (2700, 6500, 100)

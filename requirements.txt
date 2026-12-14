@@ -5,3 +5,5 @@ mediapipe>=0.10.9
 # Studio light (SmallRig SmallGoGo lights over Bluetooth Mesh)
 bleak>=0.22
 cryptography>=41
+# Home Assistant bridge (optional)
+paho-mqtt>=2.0
