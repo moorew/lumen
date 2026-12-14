@@ -153,7 +153,10 @@ the camera to Lumen Camera instead of the physical webcam.
 `--device=all`. Flatseal can grant it if Lumen Camera doesn't show up.
 
 **It's slow.** Turn on *Show performance stats* on the Camera page. 1080p capture is the best
-balance. 4K capture costs extra CPU for decoding, which only helps if you zoom in a lot.
+balance. With a 4K camera, Lumen decodes each frame at half or quarter size whenever the output doesn't
+need every pixel, so 4K only costs more once you zoom in past about 2×. An output size of 1280×720 is
+plenty for video calls and roughly halves the work of every effect. The costliest effects are a look
+(colour style), background blur and Low light; turn off the ones you don't need.
 
 ## How it works
 
