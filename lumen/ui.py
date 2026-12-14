@@ -19,6 +19,7 @@ from . import __version__, effects, settings as st, v4l2  # noqa: E402
 from .pipeline import Pipeline  # noqa: E402
 from .settings import Settings  # noqa: E402
 from .studiolight.controller import KELVIN_MAX, KELVIN_MIN, Desired, LightController  # noqa: E402
+from .studiolight.homeassistant import ENV_FILE, HomeAssistantBridge  # noqa: E402
 
 APP_ID = "io.github.moorew.Lumen"
 WEBSITE = "https://github.com/moorew/lumen"
@@ -89,10 +90,17 @@ class Window(Adw.ApplicationWindow):
         self.light = LightController(
             on_status=lambda state, detail: GLib.idle_add(self._on_light_status, state, detail),
             on_reading=lambda r: GLib.idle_add(self._on_light_reading, r))
+        self.ha = HomeAssistantBridge(
+            __version__,
+            on_command=lambda cmd: GLib.idle_add(self._on_ha_command, cmd),
+            on_status=lambda state, detail: GLib.idle_add(self._on_ha_status, state, detail))
         self._build()
         self._install_actions()
         if self.s.light_enabled:
             self.light.start(self._light_desired())
+            if self.s.light_ha:
+                self._ha_publish()
+                self.ha.start()
 
         self.pipeline = Pipeline(self.s, on_frame=self._on_frame)
         self.pipeline.start()
@@ -501,6 +509,16 @@ class Window(Adw.ApplicationWindow):
             box.append(b)
         row.set_child(box)
         g.add(row)
+
+        g = self._group(page, "Home Assistant",
+                        "Shows the light in Home Assistant through your MQTT broker. Lumen needs to be "
+                        "running (it can run in the background).")
+        self._show_when(g, lambda s: s.light_enabled)
+        self.switch(g, "Share with Home Assistant", "light_ha",
+                    f"Broker details are read from {str(ENV_FILE).replace(str(Path.home()), '~')}")
+        self.ha_status_row = Adw.ActionRow(title="Status", subtitle="Off")
+        g.add(self.ha_status_row)
+        self._show_when(self.ha_status_row, lambda s: s.light_ha)
 
     def _page_widget(self):
         page = self._page("widget", "Widget", "view-app-grid-symbolic")
@@ -1036,24 +1054,52 @@ class Window(Adw.ApplicationWindow):
     def _light_desired(self) -> Desired:
         return Desired(self.s.light_on, self.s.light_brightness, self.s.light_kelvin)
 
+    def _ha_publish(self):
+        self.ha.publish_state(self.s.light_on, self.s.light_brightness, self.s.light_kelvin)
+
     def _light_changed(self, attr):
+        ha_wanted = self.s.light_enabled and self.s.light_ha
+        if attr in ("light_enabled", "light_ha"):
+            if ha_wanted:
+                self._ha_publish()
+                self.ha.start()
+            else:
+                threading.Thread(target=self.ha.stop, daemon=True).start()
         if attr == "light_enabled":
             if self.s.light_enabled:
                 self.light.start(self._light_desired())
             else:
                 threading.Thread(target=self.light.stop, daemon=True).start()
-        elif self.s.light_enabled:
+        elif attr != "light_ha" and self.s.light_enabled:
             self.light.apply(self._light_desired())
+            self._ha_publish()
+
+    def _on_ha_command(self, cmd):
+        if not self.s.light_enabled:
+            return False
+        self.s.light_on = cmd["on"]
+        self.s.light_brightness = cmd.get("brightness", self.s.light_brightness)
+        self.s.light_kelvin = cmd.get("kelvin", self.s.light_kelvin)
+        self._refresh_all()
+        self.light.apply(self._light_desired())
+        self._ha_publish()
+        return False
+
+    def _on_ha_status(self, state, detail):
+        self.ha_status_row.set_subtitle(GLib.markup_escape_text(detail or state.capitalize()))
+        return False
 
     def _light_preset(self, bri, k):
         self.s.light_on, self.s.light_brightness, self.s.light_kelvin = True, bri, k
         self._refresh_all()
         if self.s.light_enabled:
             self.light.apply(self._light_desired())
+            self._ha_publish()
 
     def _on_light_reading(self, r):
         self.s.light_brightness, self.s.light_kelvin = r["brightness"], r["kelvin"]
         self._refresh_all()
+        self._ha_publish()
         return False
 
     def _on_light_status(self, state, detail):
@@ -1067,6 +1113,7 @@ class Window(Adw.ApplicationWindow):
         self.light_status_row.set_subtitle(GLib.markup_escape_text(texts.get(state) or detail or state))
         self.light_action.set_label(actions.get(state, ""))
         self.light_action.set_visible(state in actions)
+        self.ha.set_available(state == "connected")
         self.light_btn_header.set_tooltip_text(
             "Studio light on/off" + ("" if state == "connected" else f" ({texts.get(state) or 'not connected'})"))
         return False
@@ -1133,6 +1180,7 @@ class Window(Adw.ApplicationWindow):
         return False
 
     def shutdown(self):
+        self.ha.stop()
         self.light.stop()
         if self.pipeline.is_alive():
             self.pipeline.stop()

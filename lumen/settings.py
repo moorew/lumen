@@ -80,6 +80,7 @@ class Settings:
     light_on: bool = True
     light_brightness: int = 50     # %
     light_kelvin: int = 4300       # 2700..6500
+    light_ha: bool = False         # share with Home Assistant over MQTT (credentials in mqtt.env)
 
     show_stats: bool = False
     run_in_background: bool = True
@@ -92,7 +93,7 @@ class Settings:
     # keys that describe the picture (saved in presets); device/output keys are left out
     PRESET_EXCLUDE = ("camera", "capture_size", "output_size", "fps", "paused", "hw_controls", "show_stats",
                       "run_in_background", "start_at_login", "background_notice_shown",
-                      "light_enabled", "light_on", "light_brightness", "light_kelvin",
+                      "light_enabled", "light_on", "light_brightness", "light_kelvin", "light_ha",
                       "widget_enabled", "widget_size")
 
     def to_dict(self, preset: bool = False) -> dict:
