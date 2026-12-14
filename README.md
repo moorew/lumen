@@ -22,7 +22,10 @@ It runs on your computer, with no account, cloud service or telemetry.
   and change the webcam's own hardware settings (white balance, power-line frequency, etc.).
 - **Presets:** save and switch between named setups.
 - **Studio light:** turn a SmallRig Bluetooth light on and off and set its brightness and colour
-  temperature from Lumen (optional; see [Studio light](#studio-light)).
+  temperature from Lumen (optional; see [Studio light](#studio-light)). It can also appear in
+  Home Assistant as a light (see [Home Assistant](#home-assistant)).
+- **Lumen Controls:** a small floating pad to pan, zoom and switch the light during a call, without
+  opening the window. It's touch-friendly (see [Lumen Controls](#lumen-controls-desktop-widget)).
 - **Privacy:** a one-click camera-off button. When the window is closed, the webcam only turns on
   while an app is actually using Lumen Camera.
 
@@ -127,6 +130,33 @@ before pairing it again.
 For troubleshooting there is a command-line tool (quit Lumen first, as the light accepts one
 connection at a time): `.venv/bin/python -m lumen.studiolight scan | status | on | off | set -b 50 -k 4300`.
 
+### Home Assistant
+
+Lumen can make the studio light a light entity in Home Assistant, which you can switch, dim and set
+the colour temperature of from dashboards and automations. It uses MQTT discovery, so Home Assistant
+needs the MQTT integration and a broker (for example the Mosquitto add-on).
+
+1. Create `~/.config/lumen/mqtt.env` with your broker's details, and make it readable only by you
+   (`chmod 600 ~/.config/lumen/mqtt.env`):
+
+   ```sh
+   MQTT_HOST=192.168.1.10
+   MQTT_PORT=1883
+   MQTT_USER=lumen
+   MQTT_PASSWORD=your-password
+   # optional, if you changed it in Home Assistant:
+   # MQTT_DISCOVERY_PREFIX=homeassistant
+   ```
+
+2. In Lumen, open the **Light** page and turn on **Share with Home Assistant**. The **Status** row
+   below it shows whether Lumen has reached the broker.
+3. The light appears in Home Assistant as **Studio Light Control** (SmallRig RC 120B).
+
+The broker details never go into Lumen's settings or presets. The entity is only available while
+Lumen is running and connected to the light; if Lumen quits or loses the light, Home Assistant shows it
+as unavailable. Changes made in Lumen, the widget or Home Assistant show up in all of them. Lumen uses
+the topics `lumen/studio_light/state`, `/set` and `/availability`.
+
 The protocol comes from [vaultmastr/studio-lights](https://github.com/vaultmastr/studio-lights) and
 [poncho-dlv/klixa-lan-devices](https://github.com/poncho-dlv/klixa-lan-devices).
 
@@ -185,7 +215,8 @@ and only opens the webcam then.
 | `lumen/pipeline.py` | Capture → effects → virtual camera, on a worker thread |
 | `lumen/effects.py` | All image processing |
 | `lumen/v4l2.py` | Device discovery, capture modes, hardware controls, loopback output and usage events |
-| `lumen/studiolight/` | Studio light: Bluetooth Mesh provisioning and proxy (`bleak`), SmallGoGo commands, background controller |
+| `lumen/widget.py` | Lumen Controls, the floating widget; it drives the running Lumen through its D-Bus actions |
+| `lumen/studiolight/` | Studio light: Bluetooth Mesh provisioning and proxy (`bleak`), SmallGoGo commands, background controller, Home Assistant MQTT bridge (`paho-mqtt`) |
 | `lumen/settings.py` | Settings and presets (`~/.config/lumen`) |
 | `lumen/setup-virtual-camera.sh` | One-time v4l2loopback setup (run as root) |
 | `lumen/models/` | MediaPipe face detection and selfie segmentation models |
