@@ -83,13 +83,17 @@ class Settings:
 
     show_stats: bool = False
     run_in_background: bool = True
+    # Lumen Controls desktop widget (lumen/widget.py)
+    widget_enabled: bool = False   # show the floating controls
+    widget_size: int = 96          # button size in px
     start_at_login: bool = False
     background_notice_shown: bool = False
 
     # keys that describe the picture (saved in presets); device/output keys are left out
     PRESET_EXCLUDE = ("camera", "capture_size", "output_size", "fps", "paused", "hw_controls", "show_stats",
                       "run_in_background", "start_at_login", "background_notice_shown",
-                      "light_enabled", "light_on", "light_brightness", "light_kelvin")
+                      "light_enabled", "light_on", "light_brightness", "light_kelvin",
+                      "widget_enabled", "widget_size")
 
     def to_dict(self, preset: bool = False) -> dict:
         d = dataclasses.asdict(self)

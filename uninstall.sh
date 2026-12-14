@@ -3,6 +3,7 @@
 APP_ID=io.github.moorew.Lumen
 rm -f "$HOME/.local/bin/lumen" \
       "$HOME/.local/share/applications/$APP_ID.desktop" \
+      "$HOME/.local/share/applications/$APP_ID.Controls.desktop" \
       "$HOME/.config/autostart/$APP_ID.desktop"
 update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
 echo "Removed Lumen's launcher and menu entries. Your settings are in ~/.config/lumen (delete it to reset)."

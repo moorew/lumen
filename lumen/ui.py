@@ -23,6 +23,8 @@ from .studiolight.controller import KELVIN_MAX, KELVIN_MIN, Desired, LightContro
 APP_ID = "io.github.moorew.Lumen"
 WEBSITE = "https://github.com/moorew/lumen"
 SETUP_SCRIPT = Path(__file__).parent / "setup-virtual-camera.sh"
+RUN_SH = Path(__file__).resolve().parent.parent / "run.sh"
+WIDGET_ID = APP_ID + ".Controls"
 
 CSS = """
 .preview { background-color: #0b0c10; }
@@ -171,6 +173,7 @@ class Window(Adw.ApplicationWindow):
         self._page_look()
         self._page_overlays()
         self._page_light()
+        self._page_widget()
         self._page_camera()
         self._rebuild_preset_menus()
         self._update_visibility()
@@ -208,6 +211,9 @@ class Window(Adw.ApplicationWindow):
         self._queue_save()
         if attr.startswith("light_"):
             self._light_changed(attr)
+        if attr == "widget_enabled" and value:
+            self._show_widget()
+        self._sync_remote()
 
     def _show_when(self, widget, pred):
         self.visibility.append((widget, pred))
@@ -495,6 +501,29 @@ class Window(Adw.ApplicationWindow):
             box.append(b)
         row.set_child(box)
         g.add(row)
+
+    def _page_widget(self):
+        page = self._page("widget", "Widget", "view-app-grid-symbolic")
+        g = self._group(page, "Lumen Controls",
+                        "A floating pad to pan and zoom the shot and switch the studio light during a call, "
+                        "without this window. It stays above other windows; drag it by its edge.")
+        self.switch(g, "Show Lumen Controls", "widget_enabled",
+                    "Also opens with Lumen. The widget's × button turns this off.")
+        self.slider(g, "Button size", "widget_size", 48, 200, 4, 0, " px",
+                    subtitle="About 96 px or more suits a touchscreen")
+
+    def _show_widget(self):
+        """Start the widget unless it is already running (it closes itself when switched off)."""
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+            owned = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                                  "NameHasOwner", GLib.Variant("(s)", (WIDGET_ID,)), GLib.VariantType("(b)"),
+                                  Gio.DBusCallFlags.NONE, 1000).unpack()[0]
+            if not owned:
+                Gio.Subprocess.new([str(RUN_SH), "--widget"], Gio.SubprocessFlags.NONE)
+        except GLib.Error as e:
+            print(f"lumen: could not start Lumen Controls: {e.message}")
+        return False
 
     def _page_camera(self):
         page = self._page("camera", "Camera", "camera-web-symbolic")
@@ -798,6 +827,81 @@ class Window(Adw.ApplicationWindow):
         add("reset", lambda *_: self._reset_picture())
         add("setup-vcam", lambda *_: self._setup_vcam_dialog())
         add("about", lambda *_: self._about())
+        self._install_remote_actions()
+
+    # ================================================================ remote control (desktop widget)
+
+    def _install_remote_actions(self):
+        """App actions for the Lumen Controls widget (lumen/widget.py). GApplication publishes app
+        actions on the session bus, so the widget drives this process: the studio light keeps its
+        one Bluetooth connection here and the camera settings stay in one place."""
+        app = self.get_application()
+        self._remote_light = Gio.SimpleAction.new_stateful(
+            "light", None, GLib.Variant.new_boolean(self.s.light_on))
+        # activating a boolean action with no parameter toggles it through change-state
+        self._remote_light.connect("change-state", lambda a, v: self.set("light_on", v.get_boolean()))
+        self._remote_zoom = Gio.SimpleAction.new_stateful(
+            "zoom", GLib.VariantType.new("d"), GLib.Variant.new_double(self.s.zoom))
+        self._remote_zoom.connect("activate", lambda _a, v: self._remote_frame(dzoom=v.get_double()))
+        pan = Gio.SimpleAction.new("pan", GLib.VariantType.new("(dd)"))
+        pan.connect("activate", lambda _a, v: self._remote_frame(*v.unpack()))
+        reset = Gio.SimpleAction.new("reset-framing", None)
+        reset.connect("activate", lambda *_: self._remote_frame(reset=True))
+        # the widget's own settings: it follows these, and its × switches widget-visible off
+        self._remote_widget = Gio.SimpleAction.new_stateful(
+            "widget-visible", None, GLib.Variant.new_boolean(self.s.widget_enabled))
+        self._remote_widget.connect("change-state", lambda a, v: self.set("widget_enabled", v.get_boolean()))
+        self._remote_widget_size = Gio.SimpleAction.new_stateful(
+            "widget-size", None, GLib.Variant.new_int32(self.s.widget_size))
+        self._remote_widget_size.connect("change-state", lambda *_: None)    # read-only for the widget
+        for a in (self._remote_light, self._remote_zoom, pan, reset, self._remote_widget, self._remote_widget_size):
+            app.add_action(a)
+        self._sync_remote()
+        if self.s.widget_enabled:
+            GLib.timeout_add(500, self._show_widget)
+
+    def _sync_remote(self):
+        if not hasattr(self, "_remote_light"):
+            return
+        self._remote_light.set_enabled(self.s.light_enabled)
+        self._remote_light.set_state(GLib.Variant.new_boolean(self.s.light_on))
+        self._remote_zoom.set_state(GLib.Variant.new_double(round(self.s.zoom, 2)))
+        self._remote_widget.set_state(GLib.Variant.new_boolean(self.s.widget_enabled))
+        self._remote_widget_size.set_state(GLib.Variant.new_int32(int(self.s.widget_size)))
+
+    def _remote_frame(self, dx=0.0, dy=0.0, dzoom=0.0, reset=False):
+        """Nudge the shot: dx/dy in pan units (-1..1 spans the frame), dzoom in zoom steps (×)."""
+        s = self.s
+        if reset:
+            s.zoom, s.pan_x, s.pan_y = 1.0, 0.0, 0.0
+        else:
+            if s.framing == "auto_zoom" or (s.framing == "follow" and (dx or dy)):
+                # take over from face tracking where it currently is, so the shot doesn't jump
+                f = self.pipeline.framer
+                s.zoom = float(np.clip(f.zoom, 1.0, 4.0))
+                s.pan_x, s.pan_y = f.cx * 2 - 1, f.cy * 2 - 1
+                s.framing = "manual"
+            s.zoom = float(np.clip(round(s.zoom + dzoom, 2), 1.0, 4.0))
+            if s.mirror:
+                dx = -dx                   # "left" means left in the picture people see
+            s.pan_x += dx
+            s.pan_y += dy
+        # keep pan within what this zoom can reach, so pressing past the edge doesn't pile up
+        mx, my = self._pan_limits()
+        s.pan_x = round(float(np.clip(s.pan_x, -mx, mx)), 3)
+        s.pan_y = round(float(np.clip(s.pan_y, -my, my)), 3)
+        self._refresh_all()
+
+    def _pan_limits(self):
+        size = self.pipeline.frame_size
+        if not size:
+            return 1.0, 1.0
+        fw, fh = size
+        ow, oh = map(int, self.s.output_size.lower().split("x"))
+        base_w = min(fw, fh * ow / oh)
+        cw = base_w / self.s.zoom
+        ch = cw * oh / ow
+        return max(0.0, 1 - cw / fw), max(0.0, 1 - ch / fh)
 
     def _refresh_all(self):
         self._building = True
@@ -808,6 +912,7 @@ class Window(Adw.ApplicationWindow):
             self._building = False
         self._update_visibility()
         self._queue_save()
+        self._sync_remote()
 
     def _reset_picture(self):
         self.s.reset_picture()

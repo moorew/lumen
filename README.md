@@ -130,6 +130,19 @@ connection at a time): `.venv/bin/python -m lumen.studiolight scan | status | on
 The protocol comes from [vaultmastr/studio-lights](https://github.com/vaultmastr/studio-lights) and
 [poncho-dlv/klixa-lan-devices](https://github.com/poncho-dlv/klixa-lan-devices).
 
+## Lumen Controls (desktop widget)
+
+A small floating square for use during a call, without opening Lumen's window: arrows to pan, **+**/**−**
+to zoom (hold a button to keep going), the round button in the middle switches the studio light, the
+bottom-left button resets the framing and the bottom-right one closes the widget. Turn it on and set
+its button size on Lumen's **Widget** page (about 96 px or more for a touchscreen), or open **Lumen Controls**
+from the app menu or with `lumen --widget`. Drag it by its edge; it stays above other windows, on every
+workspace, and opens where you left it.
+
+The widget is a remote for the Lumen that's already running (if Lumen isn't running, the middle button
+starts it), so the light keeps its single Bluetooth connection in Lumen. Panning while *Follow face* or
+*Auto zoom* is on switches to manual framing from the current shot.
+
 ## Troubleshooting
 
 **Lumen Camera doesn't appear in my app.** Lumen must be running (the window can be closed).

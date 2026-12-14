@@ -48,6 +48,18 @@ Categories=AudioVideo;Video;
 Keywords=webcam;camera;virtual camera;background;blur;
 StartupWMClass=$APP_ID
 DESKTOP
+cat > "$HOME/.local/share/applications/$APP_ID.Controls.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Lumen Controls
+Comment=A small floating pad to pan and zoom Lumen Camera and switch the studio light
+Exec=$HERE/run.sh --widget
+Icon=camera-web
+Terminal=false
+Categories=AudioVideo;Video;
+Keywords=webcam;camera;light;zoom;pan;
+StartupWMClass=$APP_ID.Controls
+DESKTOP
 update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
 
 echo
