@@ -523,7 +523,7 @@ class Window(Adw.ApplicationWindow):
     def _page_widget(self):
         page = self._page("widget", "Widget", "view-app-grid-symbolic")
         g = self._group(page, "Lumen Controls",
-                        "A floating pad to pan and zoom the shot and switch the studio light during a call, "
+                        "A floating pad to pan and zoom the shot and control the studio light during a call, "
                         "without this window. It stays above other windows; drag it by its edge.")
         self.switch(g, "Show Lumen Controls", "widget_enabled",
                     "Also opens with Lumen. The widget's × button turns this off.")
