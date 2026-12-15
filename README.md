@@ -24,7 +24,7 @@ It runs on your computer, with no account, cloud service or telemetry.
 - **Studio light:** turn a SmallRig Bluetooth light on and off and set its brightness and colour
   temperature from Lumen (optional; see [Studio light](#studio-light)). It can also appear in
   Home Assistant as a light (see [Home Assistant](#home-assistant)).
-- **Lumen Controls:** a small floating pad to pan, zoom and switch the light during a call, without
+- **Lumen Controls:** a small floating pad to pan, zoom, switch and dim the light during a call, without
   opening the window. It's touch-friendly (see [Lumen Controls](#lumen-controls-desktop-widget)).
 - **Privacy:** a one-click camera-off button. When the window is closed, the webcam only turns on
   while an app is actually using Lumen Camera.
@@ -164,7 +164,8 @@ The protocol comes from [vaultmastr/studio-lights](https://github.com/vaultmastr
 
 A small floating square for use during a call, without opening Lumen's window: arrows to pan, **+**/**−**
 to zoom (hold a button to keep going), the round button in the middle switches the studio light, the
-bottom-left button resets the framing and the bottom-right one closes the widget. Turn it on and set
+bottom-left button resets the framing and the bottom-right one closes the widget. The two sliders beside
+the pad set the light's brightness and colour (warm at the bottom, cool at the top). Turn it on and set
 its button size on Lumen's **Widget** page (about 96 px or more for a touchscreen), or open **Lumen Controls**
 from the app menu or with `lumen --widget`. Drag it by its edge; it stays above other windows, on every
 workspace, and opens where you left it.

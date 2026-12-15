@@ -857,7 +857,16 @@ class Window(Adw.ApplicationWindow):
         self._remote_light = Gio.SimpleAction.new_stateful(
             "light", None, GLib.Variant.new_boolean(self.s.light_on))
         # activating a boolean action with no parameter toggles it through change-state
-        self._remote_light.connect("change-state", lambda a, v: self.set("light_on", v.get_boolean()))
+        self._remote_light.connect("change-state", lambda a, v: self._remote_set("light_on", v.get_boolean()))
+        self._remote_brightness = Gio.SimpleAction.new_stateful(
+            "light-brightness", None, GLib.Variant.new_int32(self.s.light_brightness))
+        self._remote_brightness.connect(
+            "change-state", lambda a, v: self._remote_set("light_brightness", int(np.clip(v.get_int32(), 0, 100))))
+        self._remote_kelvin = Gio.SimpleAction.new_stateful(
+            "light-kelvin", None, GLib.Variant.new_int32(self.s.light_kelvin))
+        self._remote_kelvin.connect(
+            "change-state",
+            lambda a, v: self._remote_set("light_kelvin", int(np.clip(v.get_int32(), KELVIN_MIN, KELVIN_MAX))))
         self._remote_zoom = Gio.SimpleAction.new_stateful(
             "zoom", GLib.VariantType.new("d"), GLib.Variant.new_double(self.s.zoom))
         self._remote_zoom.connect("activate", lambda _a, v: self._remote_frame(dzoom=v.get_double()))
@@ -872,7 +881,8 @@ class Window(Adw.ApplicationWindow):
         self._remote_widget_size = Gio.SimpleAction.new_stateful(
             "widget-size", None, GLib.Variant.new_int32(self.s.widget_size))
         self._remote_widget_size.connect("change-state", lambda *_: None)    # read-only for the widget
-        for a in (self._remote_light, self._remote_zoom, pan, reset, self._remote_widget, self._remote_widget_size):
+        for a in (self._remote_light, self._remote_brightness, self._remote_kelvin, self._remote_zoom, pan, reset,
+                  self._remote_widget, self._remote_widget_size):
             app.add_action(a)
         self._sync_remote()
         if self.s.widget_enabled:
@@ -883,9 +893,17 @@ class Window(Adw.ApplicationWindow):
             return
         self._remote_light.set_enabled(self.s.light_enabled)
         self._remote_light.set_state(GLib.Variant.new_boolean(self.s.light_on))
+        for a, v in ((self._remote_brightness, self.s.light_brightness), (self._remote_kelvin, self.s.light_kelvin)):
+            a.set_enabled(self.s.light_enabled)
+            a.set_state(GLib.Variant.new_int32(int(v)))
         self._remote_zoom.set_state(GLib.Variant.new_double(round(self.s.zoom, 2)))
         self._remote_widget.set_state(GLib.Variant.new_boolean(self.s.widget_enabled))
         self._remote_widget_size.set_state(GLib.Variant.new_int32(int(self.s.widget_size)))
+
+    def _remote_set(self, attr, value):
+        """A change from the widget: apply it, then show it in this window's switches and sliders too."""
+        self.set(attr, value)
+        self._refresh_all()
 
     def _remote_frame(self, dx=0.0, dy=0.0, dzoom=0.0, reset=False):
         """Nudge the shot: dx/dy in pan units (-1..1 spans the frame), dzoom in zoom steps (×)."""
