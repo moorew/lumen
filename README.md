@@ -6,6 +6,8 @@ Zoom, Google Meet, Teams, Discord, Slack, OBS and any browser.
 
 It runs on your computer, with no account, cloud service or telemetry.
 
+![Lumen's main window: the live preview with portrait blur and a name tag, beside the Image settings](docs/screenshots/main.png)
+
 ## Features
 
 - **Image:** exposure, brightness, contrast, gamma, temperature, tint, saturation, vibrance,
@@ -28,6 +30,27 @@ It runs on your computer, with no account, cloud service or telemetry.
   opening the window. It's touch-friendly (see [Lumen Controls](#lumen-controls-desktop-widget)).
 - **Privacy:** a one-click camera-off button. When the window is closed, the webcam only turns on
   while an app is actually using Lumen Camera.
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Background page: portrait blur and AI person detection](docs/screenshots/background.png) | ![Looks page: 12 colour styles with live previews](docs/screenshots/looks.png) |
+| **Background:** blur or replace what's behind you | **Looks:** colour styles, previewed on your own picture |
+| ![Light page: studio light switch, brightness, colour temperature, presets and Home Assistant](docs/screenshots/light.png) | ![Lumen Controls floating widget](docs/screenshots/widget.png) |
+| **Light:** the studio light and Home Assistant | **Lumen Controls:** the floating, touch-friendly widget |
+
+<details>
+<summary>More: framing, overlays, camera and widget settings</summary>
+
+![Framing page](docs/screenshots/framing.png)
+![Overlays page](docs/screenshots/overlays.png)
+![Camera page](docs/screenshots/camera.png)
+![Widget page](docs/screenshots/widget-settings.png)
+
+</details>
+
+The screenshots use an illustrated stand-in for the camera picture.
 
 ## Requirements
 
@@ -162,6 +185,8 @@ The protocol comes from [vaultmastr/studio-lights](https://github.com/vaultmastr
 
 ## Lumen Controls (desktop widget)
 
+<img src="docs/screenshots/widget.png" alt="Lumen Controls: pan and zoom buttons around the light switch, with brightness and colour sliders" width="360" align="right">
+
 A small floating square for use during a call, without opening Lumen's window: arrows to pan, **+**/**−**
 to zoom (hold a button to keep going), the round button in the middle switches the studio light, the
 bottom-left button resets the framing and the bottom-right one closes the widget. The two sliders beside
@@ -173,6 +198,8 @@ workspace, and opens where you left it.
 The widget is a remote for the Lumen that's already running (if Lumen isn't running, the middle button
 starts it), so the light keeps its single Bluetooth connection in Lumen. Panning while *Follow face* or
 *Auto zoom* is on switches to manual framing from the current shot.
+
+<br clear="right">
 
 ## Troubleshooting
 
