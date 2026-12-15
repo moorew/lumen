@@ -50,7 +50,7 @@ It runs on your computer, with no account, cloud service or telemetry.
 
 </details>
 
-The screenshots use an illustrated stand-in for the camera picture.
+The camera picture in the screenshots is a stock photo (Getty Images, via [Unsplash](https://unsplash.com/photos/hpy1F_81BDQ)).
 
 ## Requirements
 
