@@ -1,8 +1,8 @@
 """Lumen Controls: a small floating square to pan and zoom the shot and switch the studio light,
 without opening Lumen's window.
 
-It is a remote for the Lumen that is already running: Lumen publishes its "light", "zoom", "pan"
-and "reset-framing" actions on the session bus (GApplication does this for app actions), and the
+It is a remote for the Lumen that is already running: Lumen publishes its "light", "light-brightness",
+"light-kelvin", "zoom", "pan" and "reset-framing" actions on the session bus (GApplication does this for app actions), and the
 buttons here are bound to them. The light keeps its single Bluetooth connection in Lumen, and the
 widget needs only GTK, so it starts fast and uses next to no memory or CPU.
 
@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 # GNOME on Wayland doesn't let a window keep itself above others; through XWayland it can.
@@ -43,6 +44,12 @@ ZOOM_STEP = 0.1        # × per press
 REPEAT_DELAY = 350     # ms before a held button starts repeating
 REPEAT_EVERY = 70      # ms between repeats
 
+# the light's sliders: (action, tooltip, low, high, step, value format, extra CSS class)
+KELVIN_MIN, KELVIN_MAX = 2700, 6500     # as lumen/studiolight/controller.py (not imported: it needs bleak)
+SLIDERS = (("light-brightness", "Light brightness", 0, 100, 1, "{} %", "brightness"),
+           ("light-kelvin", "Light colour (warm ↓ ↑ cool)", KELVIN_MIN, KELVIN_MAX, 100, "{} K", "tone"))
+ECHO_GRACE = 0.6       # s: ignore Lumen's echo of a slider while it's being moved
+
 DEFAULT_SIZE = 96      # button size in px: comfortable for a fingertip (Lumen → Widget, or --size)
 MIN_SIZE, MAX_SIZE = 32, 200
 
@@ -63,6 +70,15 @@ window.lumen-controls {{ background: none; }}
 .pad button.light:checked {{ background: #f5c451; color: #1a1408; }}
 .pad button.subtle {{ background: none; color: alpha(white, 0.55); -gtk-icon-size: {r(0.32)}px; }}
 .pad button.subtle:hover {{ color: white; background: alpha(white, 0.1); }}
+.pad scale {{ padding: 0; min-width: {r(0.5)}px; }}
+.pad scale trough {{ min-width: {r(0.22)}px; border-radius: 999px; background-color: alpha(white, 0.1); }}
+.pad scale highlight, .pad scale trough highlight {{ min-width: {r(0.22)}px; border-radius: 999px; background: #f5c451; }}
+.pad scale slider {{ min-width: {r(0.46)}px; min-height: {r(0.46)}px; margin: -{r(0.12)}px;
+                    border-radius: 999px; background: white; box-shadow: 0 1px 4px alpha(black, 0.5); }}
+.pad scale.tone trough {{ background-image: linear-gradient(to top, #ff9a3c, #ffd2a1, #fff6ec, #d6e6ff, #a9c8ff); }}
+.pad scale.tone highlight {{ background: none; }}
+.pad scale:disabled {{ opacity: 0.35; }}
+.pad .value {{ color: alpha(white, 0.7); font-size: {r(0.15)}px; font-feature-settings: "tnum"; }}
 """
 
 
@@ -158,7 +174,11 @@ class ControlsWindow(Gtk.ApplicationWindow):
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
         grid = self._grid = Gtk.Grid(row_homogeneous=True, column_homogeneous=True)
-        grid.add_css_class("pad")
+        self._sliders_box = Gtk.Box()
+        pad = self._pad = Gtk.Box()
+        pad.add_css_class("pad")
+        pad.append(grid)
+        pad.append(self._sliders_box)
         self.apply_size()
         b = self._button
         grid.attach(b("zoom-out-symbolic", "Zoom out", "lumen.zoom", GLib.Variant.new_double(-ZOOM_STEP)), 0, 0, 1, 1)
@@ -187,8 +207,28 @@ class ControlsWindow(Gtk.ApplicationWindow):
         self.center.set_visible_child_name("start")
         grid.attach(self.center, 1, 1, 1, 1)
 
+        # the light's brightness and colour, beside the pad
+        self.sliders: dict[str, Gtk.Scale] = {}
+        self._labels: dict[str, Gtk.Label] = {}
+        self._moved_at: dict[str, float] = {}
+        for name, tip, lo, hi, step, fmt, css in SLIDERS:
+            adj = Gtk.Adjustment(lower=lo, upper=hi, step_increment=step, page_increment=step * 10, value=lo)
+            scale = Gtk.Scale(orientation=Gtk.Orientation.VERTICAL, adjustment=adj, inverted=True,
+                              draw_value=False, vexpand=True, tooltip_text=tip, sensitive=False)
+            scale.add_css_class(css)
+            scale.set_increments(step, step * 10)
+            label = Gtk.Label(label="–", width_chars=6)
+            label.add_css_class("value")
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            col.append(scale)
+            col.append(label)
+            self._sliders_box.append(col)
+            scale.connect("value-changed", self._on_slider, name, step, fmt)
+            self.sliders[name], self._labels[name] = scale, label
+        self._quiet = False         # set while showing Lumen's value, so it isn't sent back
+
         # dragging anywhere between the buttons moves the widget
-        self.set_child(Gtk.WindowHandle(child=grid))
+        self.set_child(Gtk.WindowHandle(child=pad))
 
         Gio.bus_watch_name(Gio.BusType.SESSION, LUMEN_ID, Gio.BusNameWatcherFlags.NONE,
                            self._lumen_appeared, self._lumen_vanished)
@@ -227,6 +267,8 @@ class ControlsWindow(Gtk.ApplicationWindow):
         gap = max(2, round(size * 0.12))
         self._grid.set_row_spacing(gap)
         self._grid.set_column_spacing(gap)
+        self._pad.set_spacing(gap)
+        self._sliders_box.set_spacing(max(1, gap // 2))
         if self.get_mapped():
             GLib.timeout_add(150, self._keep_on_screen)   # after the window has taken its new size
 
@@ -246,6 +288,31 @@ class ControlsWindow(Gtk.ApplicationWindow):
         if (nx, ny) != (x, y):
             self._x11.move(xid, nx, ny)
         return False
+
+    def _on_slider(self, scale, name, step, fmt):
+        value = int(round(scale.get_value() / step) * step)
+        self._labels[name].set_label(fmt.format(value))
+        if self._quiet or self.group is None or not self.group.get_action_enabled(name):
+            return
+        self._moved_at[name] = time.monotonic()
+        state = self.group.get_action_state(name)
+        if state is None or state.get_int32() != value:
+            self.group.change_action_state(name, GLib.Variant.new_int32(value))
+
+    def _show_slider(self, name, value):
+        # while a finger is on it, Lumen's replies lag behind the finger: don't pull it back
+        if time.monotonic() - self._moved_at.get(name, 0) < ECHO_GRACE:
+            return
+        self._quiet = True
+        try:
+            self.sliders[name].set_value(value)
+        finally:
+            self._quiet = False
+
+    def _update_sliders(self):
+        g = self.group
+        for name, scale in self.sliders.items():
+            scale.set_sensitive(g is not None and g.has_action(name) and g.get_action_enabled(name))
 
     def _start_repeat(self, action, target):
         self._stop_repeat()
@@ -275,7 +342,7 @@ class ControlsWindow(Gtk.ApplicationWindow):
         self.group = Gio.DBusActionGroup.get(conn, LUMEN_ID, LUMEN_PATH)
         self.group.connect("action-state-changed", self._on_state)
         self.group.connect("action-added", self._on_action_added)
-        self.group.connect("action-enabled-changed", lambda *_: self._update_light_tip())
+        self.group.connect("action-enabled-changed", lambda *_: (self._update_light_tip(), self._update_sliders()))
         self.insert_action_group("lumen", self.group)
         self.group.list_actions()        # starts fetching the actions; buttons enable as they arrive
         self.center.set_visible_child_name("light")
@@ -285,19 +352,23 @@ class ControlsWindow(Gtk.ApplicationWindow):
         self._stop_repeat()
         self.insert_action_group("lumen", None)
         self.center.set_visible_child_name("start")
+        self._update_sliders()
 
     def _on_action_added(self, g, name):
         if name == "widget-visible" and not g.get_action_state(name).get_boolean():
             # opened from the menu or the command line: tell Lumen's "Show Lumen Controls" switch
             g.change_action_state(name, GLib.Variant.new_boolean(True))
-        elif name in ("zoom", "widget-size"):
+        elif name in ("zoom", "widget-size") or name in self.sliders:
             self._on_state(g, name, g.get_action_state(name))
+            self._update_sliders()
 
     def _on_state(self, _g, name, value):
         if value is None:
             return
         if name == "zoom":
             self.reset_btn.set_tooltip_text(f"Reset framing (now {value.get_double():.1f}×)")
+        elif name in self.sliders:
+            self._show_slider(name, value.get_int32())
         elif name == "widget-size":
             size = value.get_int32()
             if size != self._state.get("button_size"):

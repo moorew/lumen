@@ -26,6 +26,7 @@ class FakeLumen:
     _install_remote_actions = Window._install_remote_actions
     _sync_remote = Window._sync_remote
     _remote_frame = Window._remote_frame
+    _remote_set = Window._remote_set
     _pan_limits = Window._pan_limits
     set = Window.set
 
@@ -90,7 +91,7 @@ def _click(btn, lumen, pred):
 
 
 def _button(win, tip):
-    grid = win.get_child().get_child()
+    grid = win._grid
     for child in grid:
         if child.get_tooltip_text() == tip:
             return child
@@ -228,3 +229,37 @@ def test_close_button_and_lumens_switch(rig, monkeypatch, tmp_path):
     assert spin(lambda: w2.group is not None and w2.group.has_action("widget-visible"))
     lumen.set("widget_enabled", False)
     assert spin(lambda: closed)
+
+
+def test_light_sliders_set_lumen(rig):
+    lumen, win = rig
+    lumen.s.light_enabled = True
+    lumen._sync_remote()
+    bri, tone = win.sliders["light-brightness"], win.sliders["light-kelvin"]
+    assert spin(lambda: bri.get_sensitive() and tone.get_sensitive())
+    bri.set_value(73)
+    assert spin(lambda: lumen.s.light_brightness == 73)
+    assert ("light_brightness", 73) in lumen.light_changes
+    tone.set_value(3240)                                  # snaps to the light's 100 K steps
+    assert spin(lambda: lumen.s.light_kelvin == 3200)
+    assert win._labels["light-kelvin"].get_label() == "3200 K"
+
+
+def test_light_sliders_follow_lumen(rig):
+    lumen, win = rig
+    win._moved_at.clear()
+    lumen.s.light_brightness, lumen.s.light_kelvin = 20, 6000   # e.g. from Home Assistant
+    lumen._refresh_all()
+    assert spin(lambda: win.sliders["light-brightness"].get_value() == 20
+                and win.sliders["light-kelvin"].get_value() == 6000)
+    assert win._labels["light-brightness"].get_label() == "20 %"
+
+
+def test_light_sliders_grey_out_without_light_control(rig):
+    lumen, win = rig
+    lumen.s.light_enabled = False
+    lumen._sync_remote()
+    assert spin(lambda: not win.sliders["light-brightness"].get_sensitive())
+    lumen.s.light_enabled = True
+    lumen._sync_remote()
+    assert spin(lambda: win.sliders["light-kelvin"].get_sensitive())
